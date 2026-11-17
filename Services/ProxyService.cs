@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
@@ -116,11 +117,16 @@ public class ProxyService
             }
         }
 
-        // Copy relevant headers (skip Host, Authorization, and connection-specific headers)
+        // Copy relevant headers (skip Host, Authorization, and connection-specific headers).
+        // Accept-Encoding is deliberately NOT forwarded: the client's encoding preferences
+        // apply to the response it receives from us, not to the one we fetch from upstream.
+        // Forwarding it makes the upstream compress error bodies that we then have to decode,
+        // and any handler without AutomaticDecompression turns those into mojibake.
         foreach (var header in incomingRequest.Headers)
         {
             var key = header.Key.ToLowerInvariant();
-            if (key is "host" or "authorization" or "connection" or "transfer-encoding")
+            if (key is "host" or "authorization" or "connection" or "transfer-encoding"
+                or "accept-encoding")
                 continue;
 
             try
@@ -143,7 +149,8 @@ public class ProxyService
             {
                 // Skip sensitive headers that should not be overridden
                 var keyLower = header.Key.ToLowerInvariant();
-                if (keyLower is "host" or "authorization" or "connection" or "transfer-encoding")
+                if (keyLower is "host" or "authorization" or "connection" or "transfer-encoding"
+                    or "accept-encoding")
                     continue;
 
                 // Only add if the client didn't already send this header
@@ -205,6 +212,37 @@ public class ProxyService
     }
 
     /// <summary>
+    /// Read a response body as text, transparently decompressing it when the upstream
+    /// applied a Content-Encoding we did not ask for.
+    ///
+    /// ReadAsStringAsync decodes the bytes as-is, so a gzip body (which is what Ark and
+    /// most other gateways send once they see Accept-Encoding: gzip) would come back as
+    /// mojibake and lose the real error message. Decompressing here keeps that diagnosis
+    /// intact even if a caller-facing header slips through, or the upstream compresses
+    /// unprompted.
+    /// </summary>
+    private static async Task<string> ReadContentAsStringAsync(
+        HttpContent content, CancellationToken ct)
+    {
+        var encoding = content.Headers.ContentEncoding.LastOrDefault();
+        if (string.IsNullOrEmpty(encoding))
+            return await content.ReadAsStringAsync(ct);
+
+        await using var raw = await content.ReadAsStreamAsync(ct);
+        await using Stream decoded = encoding.ToLowerInvariant() switch
+        {
+            "gzip" => new GZipStream(raw, CompressionMode.Decompress),
+            "deflate" => new ZLibStream(raw, CompressionMode.Decompress),
+            "br" => new BrotliStream(raw, CompressionMode.Decompress),
+            // Unknown encoding: fall back to the raw bytes rather than throwing.
+            _ => raw
+        };
+
+        using var reader = new StreamReader(decoded, Encoding.UTF8);
+        return await reader.ReadToEndAsync(ct);
+    }
+
+    /// <summary>
     /// Read an upstream error response and extract a compact, safe summary.
     /// Prefers the structured error.message / error.code fields; falls back to a
     /// truncated raw body. Never throws — a read failure yields a minimal record.
@@ -221,7 +259,7 @@ public class ProxyService
         string body;
         try
         {
-            body = await response.Content.ReadAsStringAsync(ct);
+            body = await ReadContentAsStringAsync(response.Content, ct);
         }
         catch
         {
