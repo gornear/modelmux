@@ -412,30 +412,43 @@ public static class ProxyEndpoint
     }
 
     /// <summary>
-    /// True when a content block is an image part (image_url / input_image)
-    /// carrying a NON-EMPTY payload. An empty url (null, "", or an empty base64
-    /// data URI such as "data:image/png;base64,") is treated as absent.
+    /// True when a content block is an image part carrying a NON-EMPTY payload.
+    /// Accepts the chat shape (`image_url` / `input_image` parts whose payload sits in a
+    /// same-named nested object) AND the responses item shape, where the part is typed
+    /// `input_image` but its payload lives under `image_url`. The two do not share a key
+    /// name, so both spellings are checked explicitly.
+    /// An empty url (null, "", or an empty base64 data URI such as
+    /// "data:image/png;base64,") is treated as absent.
     /// </summary>
     internal static bool IsNonEmptyImageBlock(JsonElement block)
     {
-        return IsNonEmptyMultimodalBlock(block, "image_url", "input_image");
+        return IsNonEmptyMultimodalBlock(block, ImagePayloadKeys);
     }
 
     /// <summary>
-    /// True when a content block is an audio part (audio_url / input_audio)
-    /// carrying a NON-EMPTY payload.
+    /// True when a content block is an audio part carrying a NON-EMPTY payload.
+    /// Same payload-key caveat as <see cref="IsNonEmptyImageBlock"/>.
     /// </summary>
     internal static bool IsNonEmptyAudioBlock(JsonElement block)
     {
-        return IsNonEmptyMultimodalBlock(block, "audio_url", "input_audio");
+        return IsNonEmptyMultimodalBlock(block, AudioPayloadKeys);
     }
 
     /// <summary>
-    /// Shared helper: true when the block's "type" matches one of the given type names
-    /// AND its payload (the url within the same-named nested object, or a data URI)
-    /// is non-empty.
+    /// Payload keys to try for a given part type. The responses API types a part
+    /// `input_image` / `input_audio` while the payload key stays `image_url` / `audio_url`,
+    /// so the type name alone is not a reliable lookup key.
     /// </summary>
-    private static bool IsNonEmptyMultimodalBlock(JsonElement block, params string[] typeNames)
+    private static readonly string[] ImagePayloadKeys = ["input_image", "image_url"];
+    private static readonly string[] AudioPayloadKeys = ["input_audio", "audio_url"];
+
+    /// <summary>
+    /// Shared helper: true when the block carries a non-empty payload under one of
+    /// <paramref name="payloadKeys"/>. The array doubles as the set of accepted type names
+    /// and as the candidate payload keys: a responses item is typed `input_image` yet
+    /// stores its url under `image_url`, so both spellings must be tried for either role.
+    /// </summary>
+    private static bool IsNonEmptyMultimodalBlock(JsonElement block, string[] payloadKeys)
     {
         if (block.ValueKind != JsonValueKind.Object)
             return false;
@@ -445,7 +458,7 @@ public static class ProxyEndpoint
 
         var t = type.GetString();
         var matched = false;
-        foreach (var name in typeNames)
+        foreach (var name in payloadKeys)
         {
             if (string.Equals(t, name, StringComparison.OrdinalIgnoreCase))
             {
@@ -456,16 +469,19 @@ public static class ProxyEndpoint
         if (!matched)
             return false;
 
-        // Payload lives in a nested object named the same as the type
-        // (e.g. {"type":"image_url","image_url":{"url":"..."}}).
-        if (block.TryGetProperty(t!, out var payload))
+        // The payload key is not always the part's type name: a responses item is typed
+        // `input_image` but carries its payload under `image_url`. Try both spellings.
+        foreach (var key in payloadKeys)
         {
+            if (!block.TryGetProperty(key, out var payload))
+                continue;
+
             if (payload.ValueKind == JsonValueKind.Object &&
                 payload.TryGetProperty("url", out var url))
             {
                 return IsNonEmptyUrl(url);
             }
-            // Some clients inline the url directly at the top level of the payload.
+            // Some clients inline the url directly at the payload key.
             if (payload.ValueKind == JsonValueKind.String)
             {
                 return IsNonEmptyUrl(payload);
