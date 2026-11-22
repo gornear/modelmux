@@ -73,16 +73,26 @@ public static class ProxyEndpoint
 
         // Detect required capabilities (image/audio) from path and request body.
         // Only image/audio participate in filtering; text is always supported.
-        var requiredCapabilities = DetectRequiredCapabilities(path, bodyText);
+        // The dialog protocol decides which body field carries the conversation and
+        // whether a model's apiMode makes it eligible at all.
+        var requestProtocol = DetectRequestProtocol(path);
+        var requiredCapabilities = DetectRequiredCapabilities(path, bodyText, requestProtocol);
 
-        // Resolve route chain (filtered by capability + health)
-        var routes = router.ResolveRoute(model, requiredCapabilities);
+        // Resolve route chain (filtered by capability + protocol + health)
+        var routes = router.ResolveRoute(model, requiredCapabilities, requestProtocol);
         if (routes.Count == 0)
         {
             context.Response.StatusCode = 502;
             context.Response.ContentType = "application/json";
 
-            if (requiredCapabilities != null && requiredCapabilities.Count > 0)
+            // Protocol mismatch is checked first: it means no model in the chain can even
+            // interpret the request body, which is more fundamental than lacking a capability.
+            if (requestProtocol != null)
+            {
+                await context.Response.WriteAsync(
+                    $"{{\"error\":{{\"message\":\"No route for model '{model}' supports protocol '{requestProtocol}'\",\"type\":\"protocol_unsupported\"}}}}");
+            }
+            else if (requiredCapabilities != null && requiredCapabilities.Count > 0)
             {
                 var capsList = string.Join(",", requiredCapabilities);
                 await context.Response.WriteAsync(
@@ -249,20 +259,45 @@ public static class ProxyEndpoint
     }
 
     /// <summary>
+    /// Detect the dialog protocol a request uses from its path. Only
+    /// /v1/chat/completions and /v1/responses are dialog endpoints; any other path
+    /// (embeddings, images, audio, ...) returns null, meaning apiMode is irrelevant
+    /// to it and the request passes through untouched.
+    /// Tolerance: a trailing slash and any letter case are accepted.
+    /// </summary>
+    private static string? DetectRequestProtocol(string path)
+    {
+        var trimmed = path.TrimEnd('/');
+
+        if (trimmed.Equals("/v1/chat/completions", StringComparison.OrdinalIgnoreCase))
+            return ApiModes.ChatCompletions;
+
+        if (trimmed.Equals("/v1/responses", StringComparison.OrdinalIgnoreCase))
+            return ApiModes.Responses;
+
+        return null;
+    }
+
+    /// <summary>
     /// Detect the required model capabilities (image/audio) from the request path
     /// and body content. Returns an empty set when only text is required.
-    /// Only the LAST message in the messages array is inspected for image/audio;
-    /// historical messages may still reference image_url/audio_url but their content
-    /// has already been digested by the model in previous turns, so they do not
-    /// require the model to be multimodal.
+    ///
+    /// The WHOLE body is scanned, not just the last message: historical multimodal
+    /// content is forwarded to the upstream verbatim (ModelMux never rewrites the
+    /// body), so every image/audio block in the conversation demands that the target
+    /// model be able to interpret it.
+    ///
+    /// The scanned field depends on the request protocol: chat-completions carries
+    /// history in `messages[]`, responses carries it in `input`.
     ///
     /// Detection also requires the multimodal block's payload (url) to be NON-EMPTY.
     /// Some agents (e.g. hermes-agent) routinely emit an empty image_url part in every
     /// turn even for pure-text requests; such empty blocks must NOT mark the request
-    /// as image/audio. This is enforced by real JSON parsing confined to the LAST
-    /// message's content only — tools schemas and other body fields are never scanned.
+    /// as image/audio. This is enforced by real JSON parsing confined to the message
+    /// content — tools schemas and other body fields are never scanned.
     /// </summary>
-    private static HashSet<string>? DetectRequiredCapabilities(string path, string bodyText)
+    private static HashSet<string>? DetectRequiredCapabilities(
+        string path, string bodyText, string? requestProtocol)
     {
         var caps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -272,9 +307,8 @@ public static class ProxyEndpoint
         if (path.Contains("/images/", StringComparison.OrdinalIgnoreCase))
             caps.Add("IMAGE");
 
-        // Body-based detection: only the LAST message's content matters, and only
-        // NON-EMPTY multimodal blocks count.
-        DetectLastMessageCapabilities(bodyText, caps);
+        // Body-based detection: the whole conversation, and only NON-EMPTY blocks count.
+        DetectMultimodalCapabilities(bodyText, requestProtocol, caps);
 
         // Return null when no extra capability is required, so RouterService
         // skips the capability filter entirely (zero behavior change for text-only).
@@ -282,12 +316,13 @@ public static class ProxyEndpoint
     }
 
     /// <summary>
-    /// Parse the request body and, if the LAST message in the messages array contains
-    /// non-empty multimodal content blocks, add IMAGE/AUDIO to caps. This runs entirely
-    /// inside the JsonDocument's lifetime (JsonElement values cannot outlive it).
+    /// Scan the entire request body and add IMAGE/AUDIO to <paramref name="caps"/> when
+    /// any non-empty multimodal block is present. Runs entirely inside the JsonDocument's
+    /// lifetime (JsonElement values cannot outlive it).
     /// AOT-safe: uses JsonDocument only, no reflection. Best-effort: never throws.
     /// </summary>
-    private static void DetectLastMessageCapabilities(string bodyText, HashSet<string> caps)
+    private static void DetectMultimodalCapabilities(
+        string bodyText, string? requestProtocol, HashSet<string> caps)
     {
         if (string.IsNullOrEmpty(bodyText))
             return;
@@ -297,34 +332,80 @@ public static class ProxyEndpoint
             using var doc = JsonDocument.Parse(bodyText);
             var root = doc.RootElement;
 
-            if (root.ValueKind != JsonValueKind.Object ||
-                !root.TryGetProperty("messages", out var messages) ||
-                messages.ValueKind != JsonValueKind.Array)
+            if (root.ValueKind != JsonValueKind.Object)
                 return;
 
-            var count = messages.GetArrayLength();
-            if (count == 0)
-                return;
-
-            var last = messages[count - 1];
-            if (last.ValueKind != JsonValueKind.Object ||
-                !last.TryGetProperty("content", out var content))
-                return;
-
-            if (content.ValueKind != JsonValueKind.Array)
-                return; // plain string content is text-only
-
-            foreach (var block in content.EnumerateArray())
-            {
-                if (IsNonEmptyImageBlock(block))
-                    caps.Add("IMAGE");
-                else if (IsNonEmptyAudioBlock(block))
-                    caps.Add("AUDIO");
-            }
+            if (requestProtocol == ApiModes.Responses)
+                ScanResponsesInput(root, caps);
+            else
+                ScanChatMessages(root, caps);
         }
         catch
         {
             // best-effort: never break routing on parse errors
+        }
+    }
+
+    /// <summary>
+    /// Scan every message in `messages[]` (chat-completions body shape).
+    /// </summary>
+    private static void ScanChatMessages(JsonElement root, HashSet<string> caps)
+    {
+        if (!root.TryGetProperty("messages", out var messages) ||
+            messages.ValueKind != JsonValueKind.Array)
+            return;
+
+        foreach (var msg in messages.EnumerateArray())
+        {
+            if (msg.ValueKind == JsonValueKind.Object &&
+                msg.TryGetProperty("content", out var content))
+                ScanContentElement(content, caps);
+        }
+    }
+
+    /// <summary>
+    /// Scan the `input` field (responses body shape). `input` is either a plain string
+    /// (text only, nothing to scan) or an array of items, each of which may itself be a
+    /// multimodal part or carry a nested `content` array.
+    /// </summary>
+    private static void ScanResponsesInput(JsonElement root, HashSet<string> caps)
+    {
+        if (!root.TryGetProperty("input", out var input) ||
+            input.ValueKind != JsonValueKind.Array)
+            return; // string / missing / null → plain text, no multimodal content
+
+        foreach (var item in input.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object)
+                continue;
+
+            // Item is itself a multimodal part (e.g. {"type":"input_image",...})
+            if (IsNonEmptyImageBlock(item))
+                caps.Add("IMAGE");
+            else if (IsNonEmptyAudioBlock(item))
+                caps.Add("AUDIO");
+
+            // ...or it wraps a content array (e.g. {"role":"user","content":[...]})
+            if (item.TryGetProperty("content", out var content))
+                ScanContentElement(content, caps);
+        }
+    }
+
+    /// <summary>
+    /// Scan one `content` value: an array of parts is inspected part by part; a plain
+    /// string (or anything else) is text-only and yields no capability.
+    /// </summary>
+    private static void ScanContentElement(JsonElement content, HashSet<string> caps)
+    {
+        if (content.ValueKind != JsonValueKind.Array)
+            return;
+
+        foreach (var block in content.EnumerateArray())
+        {
+            if (IsNonEmptyImageBlock(block))
+                caps.Add("IMAGE");
+            else if (IsNonEmptyAudioBlock(block))
+                caps.Add("AUDIO");
         }
     }
 
