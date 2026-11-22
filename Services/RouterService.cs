@@ -29,8 +29,14 @@ public class RouterService
     /// Unhealthy endpoints and models without baseUrl/apiKey are skipped.
     /// When <paramref name="requiredCapabilities"/> is non-null and non-empty, only models
     /// whose capability set contains every required capability are eligible.
+    /// When <paramref name="requestProtocol"/> is non-null, only models whose apiMode matches
+    /// it are eligible — a protocol mismatch means the upstream cannot interpret the body at
+    /// all, so no request is ever sent to such a model.
     /// </summary>
-    public List<RouteTarget> ResolveRoute(string modelName, HashSet<string>? requiredCapabilities = null)
+    public List<RouteTarget> ResolveRoute(
+        string modelName,
+        HashSet<string>? requiredCapabilities = null,
+        string? requestProtocol = null)
     {
         var config = _configReload.Config;
         var results = new List<RouteTarget>();
@@ -43,7 +49,7 @@ public class RouterService
         }
 
         // Try primary model + fallback chain
-        CollectRouteChain(modelName, config.Models, results, visited, requiredCapabilities);
+        CollectRouteChain(modelName, config.Models, results, visited, requiredCapabilities, requestProtocol);
 
         if (results.Count == 0)
         {
@@ -61,7 +67,8 @@ public class RouterService
         Dictionary<string, ModelEntry> models,
         List<RouteTarget> results,
         HashSet<string> visited,
-        HashSet<string>? requiredCapabilities)
+        HashSet<string>? requiredCapabilities,
+        string? requestProtocol)
     {
         if (!visited.Add(modelName))
             return; // Prevent circular fallback references
@@ -69,6 +76,20 @@ public class RouterService
         if (!models.TryGetValue(modelName, out var entry))
         {
             _logger.LogWarning("Model '{Model}' not found in config", modelName);
+            return;
+        }
+
+        // Protocol filter: apiMode is the model's own dialog protocol. ModelMux performs no
+        // protocol translation, so a model whose apiMode differs from the incoming request
+        // protocol cannot interpret the body at all. Skip it WITHOUT sending a request, but
+        // still traverse its fallbacks — a model deeper in the chain may match.
+        if (requestProtocol != null &&
+            !string.Equals(entry.ApiMode, requestProtocol, StringComparison.Ordinal))
+        {
+            _logger.LogDebug(
+                "Skipping model {Model}: apiMode is '{ApiMode}' but request protocol is '{Required}'",
+                modelName, entry.ApiMode, requestProtocol);
+            TraverseFallbacks(entry, models, results, visited, requiredCapabilities, requestProtocol);
             return;
         }
 
@@ -84,7 +105,7 @@ public class RouterService
                     string.Join(",", entry.Capabilities),
                     string.Join(",", requiredCapabilities));
                 // Still traverse its fallbacks so a capable model deeper in the chain can be found.
-                TraverseFallbacks(entry, models, results, visited, requiredCapabilities);
+                TraverseFallbacks(entry, models, results, visited, requiredCapabilities, requestProtocol);
                 return;
             }
         }
@@ -112,7 +133,7 @@ public class RouterService
         }
 
         // Process fallback chain
-        TraverseFallbacks(entry, models, results, visited, requiredCapabilities);
+        TraverseFallbacks(entry, models, results, visited, requiredCapabilities, requestProtocol);
     }
 
     private void TraverseFallbacks(
@@ -120,14 +141,15 @@ public class RouterService
         Dictionary<string, ModelEntry> models,
         List<RouteTarget> results,
         HashSet<string> visited,
-        HashSet<string>? requiredCapabilities)
+        HashSet<string>? requiredCapabilities,
+        string? requestProtocol)
     {
         if (entry.Fallback == null)
             return;
 
         foreach (var fallbackModel in entry.Fallback)
         {
-            CollectRouteChain(fallbackModel, models, results, visited, requiredCapabilities);
+            CollectRouteChain(fallbackModel, models, results, visited, requiredCapabilities, requestProtocol);
         }
     }
 
