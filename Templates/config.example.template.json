@@ -61,6 +61,7 @@
         {
           "modelid": "deepseek-v4-flash",
           "type": ["text"],
+          "apiMode": "chat-completions",
           "defaultParams": {
             "temperature": 0.0,
             "top_p": 0.9,

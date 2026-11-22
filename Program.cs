@@ -288,6 +288,10 @@ Deployment guide (for AI agents / automation):
        "models[].modelid"      Upstream model name sent to the provider API
        "models[].alias"        Optional public alias; string OR array of strings (exposed as provider/alias)
        "models[].type"         Optional capability list (["text"], ["image"], ["audio"])
+       "models[].apiMode"      Optional dialog protocol: "chat-completions" (default) or "responses".
+                                 No protocol translation is performed; a request whose protocol
+                                 does not match is skipped (no upstream request) and the
+                                 fallback chain continues.
        "models[].defaultParams" Optional default params injected when client omits them
        "models[].fallback"     Optional fallback models as "provider/modelid"
        "[].headers"            Optional custom HTTP headers (e.g. X-Title=modelmux) injected into every upstream request for that provider

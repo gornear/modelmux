@@ -1,6 +1,6 @@
 # ModelMux
 
-ModelMux 是一个「模型多路复用器」——轻量级、能力感知（capability-aware）的 LLM 网关，根据请求所需能力（文本 / 图片 / 音频）将每个请求“复用”到合适的模型，并支持自动降级（fallback）、模型名重写与多轮多模态剥离。
+ModelMux 是一个「模型多路复用器」——轻量级、能力感知（capability-aware）的 LLM 网关，根据请求所需能力（文本 / 图片 / 音频）与对话协议（chat-completions / responses）将每个请求“复用”到合适的模型，并支持自动降级（fallback）与模型名重写。
 
 使用 .NET 10 AOT 编译为单一原生二进制（约 12 MB），无 .NET 运行时依赖。
 
@@ -9,7 +9,7 @@ ModelMux 是一个「模型多路复用器」——轻量级、能力感知（ca
 - **统一 API 入口**：客户端使用单一 API Key 访问，modelmux 根据请求中的模型名自动路由到对应上游
 - **Fallback 链**：主模型不可用时自动降级到备用模型，连接失败和上游 4xx/5xx 均触发 fallback
 - **能力路由**：模型可声明 `type`（能力集合），当请求携带 image/audio 内容而主模型不支持时，自动沿 fallback 链查找支持该能力的模型并转发
-- **多轮对话剥离**：转发前自动剥离历史消息中的 image/audio 内容块（保留文字），避免纯文本模型因历史图片报错
+- **协议感知路由**：模型可声明 `apiMode`（`chat-completions` 或 `responses`），协议不匹配的模型不会被尝试，也不会被发送请求
 - **模型名映射**：客户端请求的模型名自动替换为上游实际模型名（config key 即上游模型名）
 - **透明代理**：支持所有 OpenAI 兼容 API（`/v1/chat/completions`、`/v1/embeddings`、`/v1/images/*`、`/v1/audio/*` 等）
 - **流式 SSE**：完整支持 `stream: true` 场景
@@ -194,9 +194,9 @@ cp config.json.example config.json
 >
 > **能力路由（type）**：使用 `type` 字段声明模型支持的能力集合。当客户端请求携带 image/audio 内容（例如 `messages[].content` 中的 `image_url`/`audio_url` 块，或访问 `/v1/images/*`、`/v1/audio/*` 路径），而主模型不支持对应能力时，modelmux 会自动沿 `fallback` 链查找支持该能力的模型并转发；若整条链都无匹配，则返回 `capability_unavailable` 错误。纯文本请求不受影响（所有模型默认支持 text）。
 >
-> **能力判定只看最后一条消息**：多轮对话时，历史消息中的 image/audio 已在前序轮次被模型识别并转化为文字回复，不再需要重新“看图”。因此能力判定只针对**当前这一轮（messages 数组最后一条）**携带的内容与请求路径，历史消息中的 image/audio 不参与能力判定。
+> **能力判定扫描全部消息**：多轮对话时客户端会把完整历史随每次请求一起发送，而 modelmux **不会改写请求体**，历史图片/音频会原样转发给上游。因此只要对话中任意一条消息含 image/audio，整个请求就要求模型具备对应能力。若某模型的 `type` 声明错误（漏标 image），带图的后续轮次会被上游拒绝——这属于配置问题。
 >
-> **转发前自动剥离历史多模态内容**：无论目标模型能力如何，modelmux 在转发时都会剥离除最后一条消息外的所有历史消息中的 `image_url`/`audio_url` 块（保留 `text` 块），避免纯文本上游（如 deepseek）收到历史图片报 400。
+> **协议声明（apiMode）**：`models[].apiMode` 声明该模型使用的对话协议，取值 `"chat-completions"`（默认）或 `"responses"`。modelmux **不做协议转换**：客户端协议与该模型声明不符时，该模型会被直接跳过（不会发送请求），继续沿 fallback 链查找；整条链都不匹配则返回 `protocol_unsupported`。`apiMode` 仅对 `/v1/chat/completions` 与 `/v1/responses` 生效，其它端点（embeddings/images/audio 等）直接穿透。
 >
 > **示例**：`deepseek/deepseek-v4-flash` 是纯文本模型（`"type": ["text"]`），若它的 `fallback` 里配置了一个多模态模型（`"type": ["text","image"]`），则客户端给 flash 发送图片时会自动切换到那个多模态模型，而不是把图片硬塞给文本模型。
 
@@ -274,48 +274,46 @@ curl -N -H "Authorization: Bearer sk-your-unified-api-key" \
 
 ### 能力路由（图片 / 音频）
 
-modelmux 会根据**当前这一轮的请求内容**判断是否需要 image/audio 能力，并在 fallback 链中查找匹配的模型：
+modelmux 会扫描**整个请求体**与请求路径判断是否需要 image/audio 能力，并按对话协议过滤路由，在 fallback 链中查找匹配的模型：
 
 ```
 收到请求，解析出 model 与 request body
         │
         ▼
-① 判定所需能力（只看最后一条消息 + 请求路径）
+① 判定协议（仅对话端点）
+   ├─ /v1/chat/completions → chat-completions
+   ├─ /v1/responses        → responses
+   └─ 其它路径（embeddings/images/audio）→ 协议无关，忽略 apiMode
+        │
+        ▼
+② 判定所需能力（扫描全部消息 + 请求路径）
    ├─ 路径为 /v1/images/*   → 需要 IMAGE
    ├─ 路径为 /v1/audio/*    → 需要 AUDIO
-   ├─ 最后一条消息含 image_url/input_image → 需要 IMAGE
-   └─ 最后一条消息含 audio_url/input_audio → 需要 AUDIO
+   ├─ 任意消息含 image_url / input_image → 需要 IMAGE
+   └─ 任意消息含 audio_url / input_audio → 需要 AUDIO
         │
         ▼
-② 沿 fallback 链查找（能力 + 健康双重过滤）
-   ├─ 主模型支持所需能力且健康 → 用它
-   ├─ 不支持/不可用 → 继续沿 fallback 链（含嵌套）递归查找
-   └─ 整条链都无匹配 → 返回 capability_unavailable 错误
-        │
-        ▼
-③ 转发前剥离历史多模态内容（见下）
+③ 沿 fallback 链查找（协议 + 能力 + 健康三重过滤）
+   ├─ 主模型 apiMode 匹配、支持所需能力且健康 → 用它
+   ├─ 协议不匹配 → 跳过（不发请求），继续沿链查找
+   ├─ 能力不支持/不可用 → 继续沿 fallback 链（含嵌套）递归查找
+   └─ 整条链都无匹配 → 返回 protocol_unsupported / capability_unavailable 错误
 ```
 
-### 多轮对话中的图片/音频剥离
+### 请求体永不被隐式改写
 
-多轮对话时，客户端（如 hermes-agent）会把**完整的对话历史**随每次请求一起发送。
-前几轮的图片/音频已被模型识别并转化为文字回复（存于历史中的 assistant 消息），
-无需再次发送。modelmux 在转发前会：
+modelmux 在转发前**只做两处有意的改写**：
 
-- **剥离除最后一条消息外**，所有历史消息 `content` 数组中的
-  `image_url` / `input_image` / `audio_url` / `input_audio` 块
-- **保留 text 块**（用户当轮的文字提问不丢）
-- **保留最后一条消息原样**（当前轮的新图片/音频需正常处理）
+1. `model` 字段替换为目标上游的真实模型名（`modelid`）
+2. `defaultParams` 注入（客户端未传的参数才补上）
 
-这样纯文本模型（如 deepseek）在后续纯文本轮次不会因历史中的 image_url 而拒绝请求（400），
-而图片轮次仍会正确路由到多模态模型并保留新图片。
+除这两处之外，请求体**逐字节原样转发**。历史消息中的图片/音频**不会被删除**，
+因此上游收到的是客户端发送的完整对话。
 
-```
-第1轮（文本）  →  deepseek-v4-flash          ✓ 纯文本 → 文本模型
-第2轮（图片）  →  local/current               ✓ 图片 → 多模态模型（本地）
-第3轮（文本）  →  deepseek-v4-flash          ✓ 历史图片被剥离，纯文本 → 回文本模型
-   └─ 转发时：前两轮的 image_url 块被删除，只保留文字提问与回复
-```
+这也意味着：**只要对话中带过图片，后续所有轮次都要求模型具备 image 能力**。
+如果某个模型实际支持识图却漏标 `type`，它会被错误地排除在带图请求之外；
+反之如果标了 `["text","image"]` 但上游并不支持，带图请求会被上游拒绝。
+**`type` 声明的准确性由配置者负责。**
 
 
 ## API 规范
@@ -335,7 +333,7 @@ Authorization: Bearer sk-your-unified-api-key
 | `/health` | GET | 无 | 服务存活检测 |
 | `/v1/models` | GET | Bearer | 返回 config.json 中配置的模型列表 |
 | `/v1/chat/completions` | POST | Bearer | Chat Completions（支持 stream） |
-| `/v1/{**path}` | ANY | Bearer | 透明代理到上游（embeddings/images/audio 等） |
+| `/v1/{**path}` | ANY | Bearer | 透明代理到上游（chat/completions、responses、embeddings/images/audio 等）。仅前两者受 `apiMode` 约束 |
 
 ### 错误响应
 
@@ -415,6 +413,7 @@ Authorization: Bearer sk-your-unified-api-key
 | `models[].modelid` | string | 是 | 上游模型名，实际发送给 Provider API 的名称 |
 | `models[].alias` | string │ string[] | 否 | 对外暴露的别名（在 `/v1/models` 中显示为 `provider/alias`）。可以是单个字符串 `"x"` 或数组 `["x","y"]`。每个别名都会注册一个独立公开名并路由到同一个上游 `modelid`。设置后客户端使用别名访问，但上游收到的仍然是 `modelid`。当设置任何别名后，`modelid` 本身不再暴露（如需同时暴露，请把 `modelid` 也写进 alias 数组）。适用于为同一模型暴露思考/非思考等不同参数变体。 |
 | `models[].type` | string[] | 否 | 模型支持的能力集合（如 `["text"]`、`["text","image"]`、`["text","image","audio"]`）。缺省时默认为 `["text"]`。用于能力路由：当请求需要 image/audio 能力而当前模型不支持时，自动沿 fallback 链查找支持该能力的模型。 |
+| `models[].apiMode` | string | 否 | 模型使用的对话协议：`"chat-completions"`（缺省）或 `"responses"`。**非数组**：一个模型只有一种出站协议。不做协议转换——客户端协议与它不符时该模型会被直接跳过（不发请求），继续沿 fallback 链查找。仅对 `/v1/chat/completions` 与 `/v1/responses` 生效，其它端点直接穿透。 |
 | `models[].defaultParams` | object | 否 | 默认参数（支持 number/string/bool/object），客户端未传时注入 |
 | `models[].fallback` | string[] | 否 | 备用模型列表，使用 `provider/modelid` 格式引用 |
 

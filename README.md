@@ -11,7 +11,7 @@ Compiled via .NET 10 AOT into a single native binary (~12 MB) with no .NET runti
 - **Unified API Entry** — clients use a single API key; ModelMux dispatches to the correct upstream based on the model name in each request
 - **Fallback Chain** — automatically degrades to backup models when the primary is unreachable or returns 4xx/5xx
 - **Capability Routing** — models declare a `type` (capability set); when a request carries image/audio content the primary model doesn't support, ModelMux automatically finds a capable model along the fallback chain
-- **Multi-turn Multimodal Stripping** — strips image/audio content blocks from historical messages (keeps text) before forwarding, so text-only upstreams don't reject requests due to stale images
+- **Protocol-aware Routing** — models declare an `apiMode` (`chat-completions` or `responses`); a model whose protocol does not match the request is skipped without any upstream request being sent
 - **Model Name Rewriting** — the client's requested model name is transparently replaced with the upstream model name (the `config.json` key *is* the upstream model name)
 - **Transparent Proxy** — forwards all OpenAI-compatible endpoints (`/v1/chat/completions`, `/v1/embeddings`, `/v1/images/*`, `/v1/audio/*`, etc.)
 - **SSE Streaming** — full support for `stream: true` Server-Sent Events
@@ -263,49 +263,49 @@ Client  ──POST /v1/chat/completions──→  ModelMux  ──POST /v1/chat/
 
 ### Capability Routing (image / audio)
 
-ModelMux determines the required capability from the **current turn** (last message + request path) and searches the fallback chain for a matching model:
+ModelMux scans the **entire request body** and the request path to determine the required capability, filters routes by dialog protocol, and searches the fallback chain for a matching model:
 
 ```
 Receive request, parse "model" and body
         │
         ▼
-① Detect required capability (last message + path only)
+① Detect protocol (dialog endpoints only)
+   ├─ /v1/chat/completions → chat-completions
+   ├─ /v1/responses        → responses
+   └─ any other path (embeddings/images/audio) → protocol-agnostic, apiMode ignored
+        │
+        ▼
+② Detect required capability (whole body + path)
    ├─ path is /v1/images/*    → requires IMAGE
    ├─ path is /v1/audio/*     → requires AUDIO
-   ├─ last message has image_url/input_image  → requires IMAGE
-   └─ last message has audio_url/input_audio  → requires AUDIO
+   ├─ any message has image_url/input_image  → requires IMAGE
+   └─ any message has audio_url/input_audio  → requires AUDIO
         │
         ▼
-② Search fallback chain (capability + health filter)
-   ├─ primary supports capability & healthy → use it
+③ Search fallback chain (protocol + capability + health filter)
+   ├─ primary apiMode matches, supports capability & healthy → use it
+   ├─ protocol mismatch → skip it (no request sent), keep searching the chain
    ├─ unsupported/unavailable → recurse down fallback chain (incl. nested)
-   └─ no match in whole chain → return capability_unavailable error
-        │
-        ▼
-③ Strip historical multimodal content before forwarding (see below)
+   └─ no match in whole chain → return protocol_unsupported / capability_unavailable error
 ```
 
-### Multi-turn Image/Audio Stripping
+### The Request Body Is Never Rewritten Implicitly
 
-In multi-turn conversations, clients (e.g. hermes-agent) resend the **full history** with every request.
-Images/audio from earlier turns were already interpreted and turned into text replies
-(in prior turns), so they need not be re-sent. Before forwarding, ModelMux:
+Before forwarding, ModelMux performs exactly **two intentional rewrites**:
 
-- **Strips** `image_url` / `input_image` / `audio_url` / `input_audio` blocks from
-  every message's `content` array **except the last message**
-- **Keeps text blocks** (the user's written question is preserved)
-- **Keeps the last message intact** (current turn's new image/audio must be processed)
+1. the `model` field is replaced with the upstream's real model name (`modelid`)
+2. `defaultParams` are injected (only for parameters the client did not send)
 
-This way text-only upstreams (e.g. deepseek) won't reject later text turns with a 400
-caused by stale image_url in history, while image turns still route to a multimodal model
-with the new image preserved.
+Beyond those two, the request body is forwarded **byte for byte**. Images and audio
+in historical messages are **never removed**, so the upstream receives the complete
+conversation the client sent.
 
-```
-Turn 1 (text)   →  deepseek-v4-flash    ✓ text → text model
-Turn 2 (image)  →  local/current        ✓ image → multimodal model (local)
-Turn 3 (text)   →  deepseek-v4-flash    ✓ historical image stripped → back to text model
-   └─ on forward: earlier image_url blocks removed, only text Q&A kept
-```
+This also means: **once a conversation has contained an image, every later turn
+requires a model with image capability.** If a model supports vision but its `type`
+omits `"image"`, it will be wrongly excluded from image requests; conversely, if a
+model declares `["text","image"]` but the upstream does not, image requests will be
+rejected upstream. **The accuracy of the `type` declaration is the configurator's
+responsibility.**
 
 
 ## API Reference
@@ -398,6 +398,7 @@ Routing errors that occur before any upstream call keep their original shape:
 | `models[].modelid` | string | Yes | Upstream model name sent to the provider's API |
 | `models[].alias` | string │ string[] | No | Public-facing name override(s): a single string `"x"` or an array `["x","y"]`. Each alias is exposed as `provider/alias` in `/v1/models` and routes to the same upstream `modelid`. When any alias is set, `modelid` itself is not exposed (list it explicitly as an alias if you also want it). Useful for exposing thinking/non-thinking variants of the same model. |
 | `models[].type` | string[] | No | Capability set the model supports (e.g. `["text"]`, `["text","image"]`, `["text","image","audio"]`). Defaults to `["text"]` when omitted. Used for capability routing: when a request needs image/audio that the model lacks, ModelMux searches the fallback chain for a capable model. |
+| `models[].apiMode` | string | No | Dialog protocol the model uses: `"chat-completions"` (default) or `"responses"`. **Not an array**: a model has exactly one outbound protocol. No protocol translation is performed — if the client's protocol does not match, the model is skipped without any upstream request and the fallback chain continues. Applies only to `/v1/chat/completions` and `/v1/responses`; other endpoints pass through untouched. |
 | `models[].defaultParams` | object | No | Default body parameters (number/string/bool/object). Injected when absent from client request |
 | `models[].fallback` | string[] | No | Ordered list of fallback models in `provider/modelid` format |
 
