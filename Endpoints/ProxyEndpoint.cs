@@ -79,15 +79,17 @@ public static class ProxyEndpoint
         var requiredCapabilities = DetectRequiredCapabilities(path, bodyText, requestProtocol);
 
         // Resolve route chain (filtered by capability + protocol + health)
-        var routes = router.ResolveRoute(model, requiredCapabilities, requestProtocol);
+        var routes = router.ResolveRoute(model, out var protocolRejected, requiredCapabilities, requestProtocol);
         if (routes.Count == 0)
         {
             context.Response.StatusCode = 502;
             context.Response.ContentType = "application/json";
 
-            // Protocol mismatch is checked first: it means no model in the chain can even
-            // interpret the request body, which is more fundamental than lacking a capability.
-            if (requestProtocol != null)
+            // Only report a protocol error when the protocol filter actually discarded a
+            // candidate. A model that matched the protocol but lacked the capability is a
+            // capability problem, and blaming its protocol would send the operator down the
+            // wrong path.
+            if (protocolRejected)
             {
                 await context.Response.WriteAsync(
                     $"{{\"error\":{{\"message\":\"No route for model '{model}' supports protocol '{requestProtocol}'\",\"type\":\"protocol_unsupported\"}}}}");

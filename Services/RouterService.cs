@@ -38,18 +38,41 @@ public class RouterService
         HashSet<string>? requiredCapabilities = null,
         string? requestProtocol = null)
     {
+        return ResolveRoute(modelName, out _, requiredCapabilities, requestProtocol);
+    }
+
+    /// <summary>
+    /// Resolve the routing chain and report WHY it came back empty, so the caller can
+    /// return an actionable error instead of blaming the wrong cause.
+    /// </summary>
+    /// <param name="protocolRejected">
+    /// True when at least one candidate in the chain was skipped solely because its
+    /// apiMode did not match <paramref name="requestProtocol"/>. Only then is a protocol
+    /// error the truth; a model that matched the protocol but failed the capability
+    /// filter must not be reported as a protocol problem.
+    /// </param>
+    public List<RouteTarget> ResolveRoute(
+        string modelName,
+        out bool protocolRejected,
+        HashSet<string>? requiredCapabilities = null,
+        string? requestProtocol = null)
+    {
         var config = _configReload.Config;
         var results = new List<RouteTarget>();
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var state = new ChainState();
 
         if (config.Models == null || config.Models.Count == 0)
         {
             _logger.LogWarning("No models configured, cannot route model: {Model}", modelName);
+            protocolRejected = false;
             return results;
         }
 
         // Try primary model + fallback chain
-        CollectRouteChain(modelName, config.Models, results, visited, requiredCapabilities, requestProtocol);
+        CollectRouteChain(modelName, config.Models, results, visited, requiredCapabilities, requestProtocol, state);
+
+        protocolRejected = state.ProtocolRejected;
 
         if (results.Count == 0)
         {
@@ -62,13 +85,24 @@ public class RouterService
         return results;
     }
 
+    /// <summary>
+    /// Mutable bookkeeping for one route resolution. ProtocolRejected records that the
+    /// protocol filter actually discarded a candidate, which is what distinguishes a real
+    /// protocol failure from a capability failure or an empty chain.
+    /// </summary>
+    private sealed class ChainState
+    {
+        public bool ProtocolRejected { get; set; }
+    }
+
     private void CollectRouteChain(
         string modelName,
         Dictionary<string, ModelEntry> models,
         List<RouteTarget> results,
         HashSet<string> visited,
         HashSet<string>? requiredCapabilities,
-        string? requestProtocol)
+        string? requestProtocol,
+        ChainState state)
     {
         if (!visited.Add(modelName))
             return; // Prevent circular fallback references
@@ -86,10 +120,11 @@ public class RouterService
         if (requestProtocol != null &&
             !string.Equals(entry.ApiMode, requestProtocol, StringComparison.Ordinal))
         {
+            state.ProtocolRejected = true;
             _logger.LogDebug(
                 "Skipping model {Model}: apiMode is '{ApiMode}' but request protocol is '{Required}'",
                 modelName, entry.ApiMode, requestProtocol);
-            TraverseFallbacks(entry, models, results, visited, requiredCapabilities, requestProtocol);
+            TraverseFallbacks(entry, models, results, visited, requiredCapabilities, requestProtocol, state);
             return;
         }
 
@@ -105,7 +140,7 @@ public class RouterService
                     string.Join(",", entry.Capabilities),
                     string.Join(",", requiredCapabilities));
                 // Still traverse its fallbacks so a capable model deeper in the chain can be found.
-                TraverseFallbacks(entry, models, results, visited, requiredCapabilities, requestProtocol);
+                TraverseFallbacks(entry, models, results, visited, requiredCapabilities, requestProtocol, state);
                 return;
             }
         }
@@ -133,7 +168,7 @@ public class RouterService
         }
 
         // Process fallback chain
-        TraverseFallbacks(entry, models, results, visited, requiredCapabilities, requestProtocol);
+        TraverseFallbacks(entry, models, results, visited, requiredCapabilities, requestProtocol, state);
     }
 
     private void TraverseFallbacks(
@@ -142,14 +177,15 @@ public class RouterService
         List<RouteTarget> results,
         HashSet<string> visited,
         HashSet<string>? requiredCapabilities,
-        string? requestProtocol)
+        string? requestProtocol,
+        ChainState state)
     {
         if (entry.Fallback == null)
             return;
 
         foreach (var fallbackModel in entry.Fallback)
         {
-            CollectRouteChain(fallbackModel, models, results, visited, requiredCapabilities, requestProtocol);
+            CollectRouteChain(fallbackModel, models, results, visited, requiredCapabilities, requestProtocol, state);
         }
     }
 
