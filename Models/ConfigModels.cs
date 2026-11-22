@@ -24,6 +24,15 @@ public partial class ConfigModelsJsonContext : JsonSerializerContext { }
 // --- Config types ---
 
 /// <summary>
+/// 模型对话协议常量。一个模型只有一种出站协议，故非数组。
+/// </summary>
+public static class ApiModes
+{
+    public const string ChatCompletions = "chat-completions";
+    public const string Responses = "responses";
+}
+
+/// <summary>
 /// Root config object. JSON shape:
 /// {
 ///   "local": [ { "baseUrl": "...", "apiKey": "...", "models": [...] } ],
@@ -86,6 +95,7 @@ public class RouterConfig
                             ApiKey = group.ApiKey,
                             // Upstream model name: always use the real modelid, never the alias
                             UpstreamModelName = pm.ModelId,
+                            ApiMode = NormalizeApiMode(pm.ApiMode, provider, pm.ModelId, logger),
                             DefaultParams = pm.DefaultParams,
                             Headers = group.Headers,
                             Fallback = pm.Fallback,
@@ -116,6 +126,32 @@ public class RouterConfig
         }
         return caps;
     }
+
+    /// <summary>
+    /// 规范化 apiMode。空/未填 → chat-completions；忽略大小写等于 "responses" → responses；
+    /// 其它值 → chat-completions 并记 Warning（轻量路由不应因单字段拼错整体不可用）。
+    /// </summary>
+    private static string NormalizeApiMode(
+        string? raw, string provider, string modelId, ILogger? logger)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return ApiModes.ChatCompletions;
+
+        var trimmed = raw.Trim();
+        if (string.Equals(trimmed, ApiModes.Responses, StringComparison.OrdinalIgnoreCase))
+            return ApiModes.Responses;
+
+        if (string.Equals(trimmed, ApiModes.ChatCompletions, StringComparison.OrdinalIgnoreCase))
+            return ApiModes.ChatCompletions;
+
+        logger?.LogWarning(
+            "Model '{Provider}/{ModelId}' has invalid apiMode '{Raw}'; " +
+            "falling back to '{Default}'. Valid values: '{Chat}' | '{Resp}'.",
+            provider, modelId, trimmed, ApiModes.ChatCompletions,
+            ApiModes.ChatCompletions, ApiModes.Responses);
+
+        return ApiModes.ChatCompletions;
+    }
 }
 
 /// <summary>
@@ -142,6 +178,14 @@ public class EndpointGroup
 public class ProviderModel
 {
     public string ModelId { get; set; } = string.Empty;
+
+    /// <summary>
+    /// 该模型使用的对话协议，决定请求体形状（messages[] vs input）与端点。
+    /// 仅 "responses" 与 "chat-completions"（默认）两种取值。
+    /// 非数组：一个模型对 ModelMux 只有一种出站协议。
+    /// ModelMux 不做协议转换，客户端协议与此不符时该模型会被直接跳过。
+    /// </summary>
+    public string? ApiMode { get; set; }
     /// <summary>
     /// Optional public-facing alias(es). When set, the model is exposed as "provider/alias"
     /// to clients and in /v1/models, but upstream requests still use ModelId.
@@ -223,6 +267,9 @@ public class ModelEntry
 {
     public string? BaseUrl { get; set; }
     public string? ApiKey { get; set; }
+
+    /// <summary>规范化后的协议，取值恒为 "responses" 或 "chat-completions"。</summary>
+    public string ApiMode { get; set; } = ApiModes.ChatCompletions;
     /// <summary>
     /// The model name sent to the upstream API. Defaults to the public-facing key
     /// if not set. Used when alias differs from the actual upstream model name.
