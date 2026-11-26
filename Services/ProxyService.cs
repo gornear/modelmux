@@ -186,9 +186,13 @@ public class ProxyService
         }
         catch (Exception ex)
         {
+            // Log the message too, not just the type: "HttpRequestException" alone tells an
+            // operator nothing, while "Connection refused (127.0.0.1:8000)" points straight
+            // at the misconfigured baseUrl. The type stays in the template so the log line
+            // remains greppable.
             _logger.LogWarning(
-                "Upstream {Url} unreachable: {ErrorType}",
-                url, ex.GetType().Name);
+                "Upstream {Url} unreachable: {ErrorType}: {ErrorMessage}",
+                url, ex.GetType().Name, ex.Message);
             _healthCheck.MarkUnhealthy(baseUrl);
             return (null, new AttemptFailure
             {
