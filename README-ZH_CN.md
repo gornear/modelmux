@@ -410,12 +410,14 @@ Authorization: Bearer sk-your-unified-api-key
 | `<provider>[].apiKey` | string | 是 | 上游 API Key（端点组内所有模型共享） |
 | `<provider>[].headers` | object | 否 | 自定义 HTTP Header，注入到该 provider 的每个上游请求中。同名 Header 优先使用客户端提供的值。敏感 Header（`Authorization`、`Host`、`Connection`、`Transfer-Encoding`）受保护，不可通过此字段覆盖。 |
 | `<provider>[].models` | array | 是 | 该端点组下的模型列表 |
+| `<provider>[].enabled` | bool | 否 | 端点组开关，缺省 `true`。设为 `false` 时该组下所有模型都不注册（不出现在 `/v1/models`，也不能被路由或 fallback 选中），但配置内容保留，改回 `true` 即恢复。 |
 | `models[].modelid` | string | 是 | 上游模型名，实际发送给 Provider API 的名称 |
 | `models[].alias` | string │ string[] | 否 | 对外暴露的别名（在 `/v1/models` 中显示为 `provider/alias`）。可以是单个字符串 `"x"` 或数组 `["x","y"]`。每个别名都会注册一个独立公开名并路由到同一个上游 `modelid`。设置后客户端使用别名访问，但上游收到的仍然是 `modelid`。当设置任何别名后，`modelid` 本身不再暴露（如需同时暴露，请把 `modelid` 也写进 alias 数组）。适用于为同一模型暴露思考/非思考等不同参数变体。 |
 | `models[].type` | string[] | 否 | 模型支持的能力集合（如 `["text"]`、`["text","image"]`、`["text","image","audio"]`）。缺省时默认为 `["text"]`。用于能力路由：当请求需要 image/audio 能力而当前模型不支持时，自动沿 fallback 链查找支持该能力的模型。 |
 | `models[].apiMode` | string | 否 | 模型使用的对话协议：`"chat-completions"`（缺省）或 `"responses"`。**非数组**：一个模型只有一种出站协议。不做协议转换——客户端协议与它不符时该模型会被直接跳过（不发请求），继续沿 fallback 链查找。仅对 `/v1/chat/completions` 与 `/v1/responses` 生效，其它端点直接穿透。 |
 | `models[].defaultParams` | object | 否 | 默认参数（支持 number/string/bool/object），客户端未传时注入 |
 | `models[].fallback` | string[] | 否 | 备用模型列表，使用 `provider/modelid` 格式引用 |
+| `models[].enabled` | bool | 否 | 模型开关，缺省 `true`。设为 `false` 时该模型不注册：不出现在 `/v1/models`，也不能作为主模型或 fallback 目标被选中。与删除配置的区别是保留全部字段，改回 `true` 即恢复。 |
 
 ### 自定义 Header
 

@@ -3,13 +3,18 @@
     {
       "baseUrl": "http://192.168.1.100:8000/v1",
       "apiKey": "your-local-api-key",
+      "enabled": true,
       "headers": {
         "X-Title": "modelmux"
       },
       "models": [
         {
           "modelid": "gemma4-it-31b",
-          "type": ["text", "image"],
+          "enabled": true,
+          "type": [
+            "text",
+            "image"
+          ],
           "fallback": [
             "deepseek/deepseek-v4-flash",
             "deepseek/deepseek-v4-pro"
@@ -22,8 +27,15 @@
         },
         {
           "modelid": "gemma4-it-31b",
-          "alias": ["gemma4-it-31b-thinking", "gemma4-it-31b-fast"],
-          "type": ["text", "image"],
+          "enabled": true,
+          "alias": [
+            "gemma4-it-31b-thinking",
+            "gemma4-it-31b-fast"
+          ],
+          "type": [
+            "text",
+            "image"
+          ],
           "fallback": [
             "deepseek/deepseek-v4-flash-thinking",
             "deepseek/deepseek-v4-pro-thinking"
@@ -32,7 +44,9 @@
             "temperature": 0.0,
             "top_p": 0.9,
             "top_k": 40,
-            "chat_template_kwargs": {"enable_thinking": true}
+            "chat_template_kwargs": {
+              "enable_thinking": true
+            }
           }
         }
       ]
@@ -42,13 +56,17 @@
     {
       "baseUrl": "https://api.deepseek.com",
       "apiKey": "your-model-api-key",
+      "enabled": true,
       "headers": {
         "X-Title": "modelmux"
       },
       "models": [
         {
           "modelid": "deepseek-v4-pro",
-          "type": ["text"],
+          "enabled": true,
+          "type": [
+            "text"
+          ],
           "defaultParams": {
             "temperature": 0.0,
             "top_p": 0.9,
@@ -60,7 +78,10 @@
         },
         {
           "modelid": "deepseek-v4-flash",
-          "type": ["text"],
+          "enabled": true,
+          "type": [
+            "text"
+          ],
           "defaultParams": {
             "temperature": 0.0,
             "top_p": 0.9,
@@ -72,8 +93,11 @@
         },
         {
           "modelid": "deepseek-v4-pro",
+          "enabled": true,
           "alias": "deepseek-v4-pro-thinking",
-          "type": ["text"],
+          "type": [
+            "text"
+          ],
           "defaultParams": {
             "temperature": 0.0,
             "top_p": 0.9,
@@ -82,8 +106,11 @@
         },
         {
           "modelid": "deepseek-v4-flash",
+          "enabled": true,
           "alias": "deepseek-v4-flash-thinking",
-          "type": ["text"],
+          "type": [
+            "text"
+          ],
           "defaultParams": {
             "temperature": 0.0,
             "top_p": 0.9,

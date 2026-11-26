@@ -66,8 +66,28 @@ public class RouterConfig
             {
                 if (group.Models == null) continue;
 
+                // 端点组级开关：关闭时整组模型都不注册。
+                if (group.Enabled == false)
+                {
+                    logger?.LogInformation(
+                        "Endpoint group under provider '{Provider}' is disabled (enabled: false); " +
+                        "skipping {Count} model(s).",
+                        provider, group.Models.Count);
+                    continue;
+                }
+
                 foreach (var pm in group.Models)
                 {
+                    // 模型级开关：关闭时不注册任何公开名，但仍可被其它模型的 fallback
+                    // 引用（引用到未注册的名字只会记一条 warning 并跳过）。
+                    if (pm.Enabled == false)
+                    {
+                        logger?.LogInformation(
+                            "Model '{Provider}/{ModelId}' is disabled (enabled: false); not registered.",
+                            provider, pm.ModelId);
+                        continue;
+                    }
+
                     // Public-facing keys. When any alias is set, only the alias(es) are
                     // exposed; otherwise the modelid itself is the public name.
                     var aliases = pm.GetAliases();
@@ -99,7 +119,8 @@ public class RouterConfig
                             DefaultParams = pm.DefaultParams,
                             Headers = group.Headers,
                             Fallback = pm.Fallback,
-                            Capabilities = NormalizeCapabilities(pm.Type)
+                            Capabilities = NormalizeCapabilities(pm.Type),
+                            Enabled = true
                         };
                     }
                 }
@@ -169,6 +190,12 @@ public class EndpointGroup
     /// </summary>
     public Dictionary<string, string>? Headers { get; set; }
     public List<ProviderModel>? Models { get; set; }
+
+    /// <summary>
+    /// 端点组级开关。false 时该组下所有模型都不注册（等价于逐个模型写 enabled:false）。
+    /// 缺省（null）视为开启。用于临时下线整个上游而不删除配置。
+    /// </summary>
+    public bool? Enabled { get; set; }
 }
 
 /// <summary>
@@ -259,6 +286,13 @@ public class ProviderModel
     /// Type contains that capability.
     /// </summary>
     public List<string>? Type { get; set; }
+
+    /// <summary>
+    /// 模型开关。false 时该模型不注册到运行时路由表：不出现在 /v1/models，
+    /// 也不能作为主模型或 fallback 目标被选中。缺省（null）视为开启。
+    /// 与删除配置的区别：保留全部字段，改回 true 即可恢复。
+    /// </summary>
+    public bool? Enabled { get; set; }
 }
 /// <summary>
 /// Flattened runtime model entry (unchanged from previous version).
@@ -291,4 +325,9 @@ public class ModelEntry
     /// Always contains at least "TEXT" (models without a Type default to text-only).
     /// </summary>
     public HashSet<string> Capabilities { get; set; } = new(StringComparer.OrdinalIgnoreCase) { "TEXT" };
+    /// <summary>
+    /// 该模型是否启用。禁用模型不会进入 Models 字典，因此路由与 /v1/models 都看不到它。
+    /// 保留此字段是为了让 /v1/models 之外的诊断路径（如日志）能说明模型为何缺席。
+    /// </summary>
+    public bool Enabled { get; set; } = true;
 }

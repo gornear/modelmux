@@ -294,6 +294,10 @@ Deployment guide (for AI agents / automation):
                                  fallback chain continues.
        "models[].defaultParams" Optional default params injected when client omits them
        "models[].fallback"     Optional fallback models as "provider/modelid"
+       "models[].enabled"      Optional model switch (default true). false = not registered:
+                                 absent from /v1/models and never routed or used as a fallback
+       "[].enabled"            Optional endpoint-group switch (default true). false = none of
+                                 the group's models are registered
        "[].headers"            Optional custom HTTP headers (e.g. X-Title=modelmux) injected into every upstream request for that provider
 
   4. Start the gateway:

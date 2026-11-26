@@ -395,12 +395,14 @@ Routing errors that occur before any upstream call keep their original shape:
 | `<provider>[].apiKey` | string | Yes | Upstream API key (shared by all models under this endpoint group) |
 | `<provider>[].headers` | object | No | Custom HTTP headers injected into every upstream request for this provider. Client-supplied headers of the same name take precedence. Sensitive headers (`Authorization`, `Host`, `Connection`, `Transfer-Encoding`) are protected and cannot be overridden. |
 | `<provider>[].models` | array | Yes | Model entries under this endpoint group |
+| `<provider>[].enabled` | bool | No | Endpoint-group switch, defaults to `true`. When `false`, none of the group's models are registered (absent from `/v1/models`, never routed or used as a fallback), while the config itself is kept — flip back to `true` to restore. |
 | `models[].modelid` | string | Yes | Upstream model name sent to the provider's API |
 | `models[].alias` | string │ string[] | No | Public-facing name override(s): a single string `"x"` or an array `["x","y"]`. Each alias is exposed as `provider/alias` in `/v1/models` and routes to the same upstream `modelid`. When any alias is set, `modelid` itself is not exposed (list it explicitly as an alias if you also want it). Useful for exposing thinking/non-thinking variants of the same model. |
 | `models[].type` | string[] | No | Capability set the model supports (e.g. `["text"]`, `["text","image"]`, `["text","image","audio"]`). Defaults to `["text"]` when omitted. Used for capability routing: when a request needs image/audio that the model lacks, ModelMux searches the fallback chain for a capable model. |
 | `models[].apiMode` | string | No | Dialog protocol the model uses: `"chat-completions"` (default) or `"responses"`. **Not an array**: a model has exactly one outbound protocol. No protocol translation is performed — if the client's protocol does not match, the model is skipped without any upstream request and the fallback chain continues. Applies only to `/v1/chat/completions` and `/v1/responses`; other endpoints pass through untouched. |
 | `models[].defaultParams` | object | No | Default body parameters (number/string/bool/object). Injected when absent from client request |
 | `models[].fallback` | string[] | No | Ordered list of fallback models in `provider/modelid` format |
+| `models[].enabled` | bool | No | Model switch, defaults to `true`. When `false`, the model is not registered: it is absent from `/v1/models` and can be neither the primary model nor a fallback target. Unlike deleting the entry, all fields are kept — flip back to `true` to restore. |
 
 ### Custom Headers
 
