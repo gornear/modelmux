@@ -192,7 +192,7 @@ public class RouterService
     /// <summary>
     /// True when modelCapabilities contains every required capability.
     /// </summary>
-    private static bool SupportsAll(HashSet<string> modelCapabilities, HashSet<string> requiredCapabilities)
+    private static bool SupportsAll(IReadOnlySet<string> modelCapabilities, HashSet<string> requiredCapabilities)
     {
         foreach (var required in requiredCapabilities)
         {
@@ -217,11 +217,11 @@ public class RouterService
         public string UpstreamModelName { get; init; } = string.Empty;
         public string BaseUrl { get; init; } = string.Empty;
         public string ApiKey { get; init; } = string.Empty;
-        public Dictionary<string, JsonElement>? DefaultParams { get; init; }
+        public IReadOnlyDictionary<string, JsonElement>? DefaultParams { get; init; }
         /// <summary>
         /// Custom HTTP headers inherited from the provider EndpointGroup.
         /// Injected into every upstream request for this model.
         /// </summary>
-        public Dictionary<string, string>? Headers { get; init; }
+        public IReadOnlyDictionary<string, string>? Headers { get; init; }
     }
 }

@@ -116,11 +116,19 @@ public class RouterConfig
                             // Upstream model name: always use the real modelid, never the alias
                             UpstreamModelName = pm.ModelId,
                             ApiMode = NormalizeApiMode(pm.ApiMode, provider, pm.ModelId, logger),
-                            DefaultParams = pm.DefaultParams,
-                            Headers = group.Headers,
-                            Fallback = pm.Fallback,
-                            Capabilities = NormalizeCapabilities(pm.Type),
-                            Enabled = true
+                            // Copy every collection: ModelEntry is shared across all requests
+                            // without copying, so it must not alias the deserialized config
+                            // objects (which a future reload or caller could still touch).
+                            DefaultParams = pm.DefaultParams == null
+                                ? null
+                                : new Dictionary<string, JsonElement>(pm.DefaultParams),
+                            Headers = group.Headers == null
+                                ? null
+                                : new Dictionary<string, string>(group.Headers),
+                            Fallback = pm.Fallback == null
+                                ? null
+                                : new List<string>(pm.Fallback),
+                            Capabilities = NormalizeCapabilities(pm.Type)
                         };
                     }
                 }
@@ -131,8 +139,9 @@ public class RouterConfig
     }
 
     /// <summary>
-    /// Normalize a provider model's Type list into a capability HashSet.
+    /// Normalize a provider model's Type list into a capability set.
     /// Empty/null → ["text"]. Always includes "TEXT". Values are uppercased.
+    /// Returns a fresh HashSet owned by the caller (never aliases the input).
     /// </summary>
     private static HashSet<string> NormalizeCapabilities(List<string>? type)
     {
@@ -295,39 +304,44 @@ public class ProviderModel
     public bool? Enabled { get; set; }
 }
 /// <summary>
-/// Flattened runtime model entry (unchanged from previous version).
+/// Flattened runtime model entry.
+///
+/// IMMUTABLE BY DESIGN: this type is shared across all concurrent requests without
+/// copying (see ConfigReloadService.Config). Every property is init-only and every
+/// collection is exposed as a read-only interface, so a caller physically cannot
+/// mutate live routing state. Flatten() must therefore build fresh collections
+/// instead of aliasing the deserialized ProviderModel ones.
 /// </summary>
-public class ModelEntry
+public sealed record ModelEntry
 {
-    public string? BaseUrl { get; set; }
-    public string? ApiKey { get; set; }
+    public string? BaseUrl { get; init; }
+    public string? ApiKey { get; init; }
 
     /// <summary>规范化后的协议，取值恒为 "responses" 或 "chat-completions"。</summary>
-    public string ApiMode { get; set; } = ApiModes.ChatCompletions;
+    public string ApiMode { get; init; } = ApiModes.ChatCompletions;
     /// <summary>
     /// The model name sent to the upstream API. Defaults to the public-facing key
     /// if not set. Used when alias differs from the actual upstream model name.
     /// </summary>
-    public string? UpstreamModelName { get; set; }
+    public string? UpstreamModelName { get; init; }
     /// <summary>
     /// Default parameters to inject into requests if not provided by the client.
     /// Supports any JSON value type (number, string, bool, object, array) via JsonElement.
+    /// Read-only: the dictionary is a private copy owned by this entry.
     /// </summary>
-    public Dictionary<string, JsonElement>? DefaultParams { get; set; }
+    public IReadOnlyDictionary<string, JsonElement>? DefaultParams { get; init; }
     /// <summary>
     /// Custom HTTP headers inherited from the parent EndpointGroup.
     /// Injected into every upstream request for this model.
+    /// Read-only: the dictionary is a private copy owned by this entry.
     /// </summary>
-    public Dictionary<string, string>? Headers { get; set; }
-    public List<string>? Fallback { get; set; }
+    public IReadOnlyDictionary<string, string>? Headers { get; init; }
+    public IReadOnlyList<string>? Fallback { get; init; }
     /// <summary>
     /// Normalized capability set (uppercase, e.g. {"TEXT","IMAGE"}).
     /// Always contains at least "TEXT" (models without a Type default to text-only).
+    /// Read-only: the set is a private copy owned by this entry.
     /// </summary>
-    public HashSet<string> Capabilities { get; set; } = new(StringComparer.OrdinalIgnoreCase) { "TEXT" };
-    /// <summary>
-    /// 该模型是否启用。禁用模型不会进入 Models 字典，因此路由与 /v1/models 都看不到它。
-    /// 保留此字段是为了让 /v1/models 之外的诊断路径（如日志）能说明模型为何缺席。
-    /// </summary>
-    public bool Enabled { get; set; } = true;
+    public IReadOnlySet<string> Capabilities { get; init; } =
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "TEXT" };
 }

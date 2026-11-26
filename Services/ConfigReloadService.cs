@@ -30,19 +30,24 @@ public class ConfigReloadService : IDisposable
     private readonly object _reloadLock = new();
     private bool _disposed;
 
+    /// <summary>
+    /// Current routing config.
+    ///
+    /// Returns the live instance directly — no per-request copy. This is safe because:
+    ///   1. ApplyConfig swaps the whole RouterConfig reference under the lock, so a reader
+    ///      always observes either the complete old config or the complete new one, never
+    ///      a half-applied mix.
+    ///   2. ModelEntry is an immutable record with read-only collections, so callers cannot
+    ///      mutate live routing state even though they share the instance.
+    /// Do not add mutable state to ModelEntry without revisiting this decision.
+    /// </summary>
     public RouterConfig Config
     {
         get
         {
             lock (_lock)
             {
-                // Return a shallow copy of the models dictionary for thread safety
-                var clone = new RouterConfig();
-                if (_config.Models != null)
-                {
-                    clone.Models = new Dictionary<string, ModelEntry>(_config.Models);
-                }
-                return clone;
+                return _config;
             }
         }
     }

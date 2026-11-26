@@ -41,8 +41,8 @@ public class ProxyService
         string path,
         string targetModel,
         HttpRequest incomingRequest,
-        Dictionary<string, JsonElement>? defaultParams = null,
-        Dictionary<string, string>? headers = null,
+        IReadOnlyDictionary<string, JsonElement>? defaultParams = null,
+        IReadOnlyDictionary<string, string>? headers = null,
         CancellationToken ct = default)
     {
         // Build upstream URL: baseUrl may or may not include a path prefix (e.g. /v1).
@@ -314,7 +314,7 @@ public class ProxyService
     /// For each key in defaultParams, if the client did not provide a value,
     /// inject the default. Existing client values are never overwritten.
     /// </summary>
-    private static byte[] MergeDefaultParams(byte[] bodyBytes, Dictionary<string, JsonElement> defaultParams)
+    private static byte[] MergeDefaultParams(byte[] bodyBytes, IReadOnlyDictionary<string, JsonElement> defaultParams)
     {
         try
         {
