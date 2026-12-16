@@ -4,7 +4,7 @@
 
 ModelMux is a model multiplexer — a lightweight, capability-aware gateway that muxes every request to the right model based on its required capabilities (text / image / audio), with automatic fallback, model-name rewriting, and multi-turn multimodal stripping.
 
-Compiled via .NET 10 AOT into a single native binary (~12 MB) with no .NET runtime required.
+Compiled via .NET 11 AOT into a single native binary (~12 MB) with no .NET runtime required.
 
 ## Features
 
@@ -23,7 +23,7 @@ Compiled via .NET 10 AOT into a single native binary (~12 MB) with no .NET runti
 
 ## Prerequisites
 
-- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) (build only, not required at runtime)
+- [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0) (build only, not required at runtime)
 - Linux x86-64 (glibc 2.23+ or musl)
 
 ## Quick Start
@@ -538,7 +538,7 @@ sudo journalctl -u modelmux -f   # view logs
 ### Docker
 
 ```dockerfile
-FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 WORKDIR /src
 COPY . .
 RUN dotnet publish -c Release -o /app

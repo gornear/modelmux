@@ -2,7 +2,7 @@
 
 ModelMux 是一个「模型多路复用器」——轻量级、能力感知（capability-aware）的 LLM 网关，根据请求所需能力（文本 / 图片 / 音频）与对话协议（chat-completions / responses）将每个请求“复用”到合适的模型，并支持自动降级（fallback）与模型名重写。
 
-使用 .NET 10 AOT 编译为单一原生二进制（约 12 MB），无 .NET 运行时依赖。
+使用 .NET 11 AOT 编译为单一原生二进制（约 12 MB），无 .NET 运行时依赖。
 
 ## 功能特性
 
@@ -21,7 +21,7 @@ ModelMux 是一个「模型多路复用器」——轻量级、能力感知（ca
 
 ## 前置条件
 
-- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)（仅编译时需要，运行时不依赖）
+- [.NET 11 SDK](https://dotnet.microsoft.com/download/dotnet/11.0)（仅编译时需要，运行时不依赖）
 - Linux x64 运行环境（glibc 2.23+ / musl 均可）
 
 ## 快速开始
